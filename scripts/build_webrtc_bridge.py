@@ -170,16 +170,18 @@ def inject_bridge(src_dir: Path) -> None:
 
     root_gn = src_dir / "BUILD.gn"
     gn_text = root_gn.read_text(encoding="utf-8")
-    vis_entry = '"//wportal_bridge:wp_webrtc_bridge"'
+    vis_entry = '"//wportal_bridge:*"'
     if vis_entry not in gn_text:
-        if '":webrtc_lib_link_test"' in gn_text:
-            gn_text = gn_text.replace(
-                '":webrtc_lib_link_test"',
-                f'":webrtc_lib_link_test", {vis_entry}',
-                1,
-            )
-        else:
-            raise RuntimeError("Could not locate ':webrtc_lib_link_test' visibility entry in root BUILD.gn")
+        target_m = re.search(r'rtc_static_library\s*\(\s*"webrtc"\s*\)\s*\{', gn_text)
+        if not target_m:
+            raise RuntimeError('Could not locate rtc_static_library("webrtc") in root BUILD.gn')
+        vis_m = re.search(r'visibility\s*=\s*\[', gn_text[target_m.end():])
+        if not vis_m:
+            raise RuntimeError('Could not locate visibility list in rtc_static_library("webrtc")')
+        insert_pos = target_m.end() + vis_m.end()
+        gn_text = gn_text[:insert_pos] + f"\n      {vis_entry}," + gn_text[insert_pos:]
+        preview = gn_text[target_m.start():insert_pos + 120]
+        print(f"[INFO] Updated //:webrtc visibility:\n{preview}", flush=True)
     marker = 'group("wportal_bridge_all")'
     if marker not in gn_text:
         gn_text += (
