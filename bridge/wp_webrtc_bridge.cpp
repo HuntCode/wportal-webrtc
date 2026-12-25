@@ -74,6 +74,18 @@
 
 namespace {
 
+bool isEnvFlagTruthy(const char* name) {
+    const char* v = std::getenv(name);
+    if (!v) return false;
+    return std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "TRUE") == 0;
+}
+
+bool isTraceEnabled() {
+    static const bool enabled =
+        isEnvFlagTruthy("WP_WEBRTC_TRACE") || isEnvFlagTruthy("WP_WEBRTC_DEBUG_LOG");
+    return enabled;
+}
+
 // ============================================================================
 // 1. WPVirtualAudioDeviceModule
 //    Pure upstream webrtc::AudioDeviceModule that drives AudioTransport directly:
@@ -483,6 +495,10 @@ public:
             width_ = res.Width();
             height_ = res.Height();
         }
+        if (isTraceEnabled()) {
+            std::fprintf(stderr, "[wp_bridge] Decoder::Configure H264 %dx%d\n", width_, height_);
+            std::fflush(stderr);
+        }
         return true;
     }
 
@@ -529,6 +545,11 @@ public:
             builder.set_color_space(*input_image.ColorSpace());
         }
         webrtc::VideoFrame encoded_frame = builder.build();
+        if (isTraceEnabled() && decode_trace_count_++ < 3) {
+            std::fprintf(stderr, "[wp_bridge] Decoder::Decode size=%zu %dx%d key=%d\n",
+                         input_image.size(), w, h, is_key ? 1 : 0);
+            std::fflush(stderr);
+        }
         callback_->Decoded(encoded_frame, std::nullopt, qp_u8);
         return WEBRTC_VIDEO_CODEC_OK;
     }
@@ -545,6 +566,7 @@ private:
     webrtc::H264BitstreamParser bitstream_parser_;
     int width_ = 1920;
     int height_ = 1080;
+    int decode_trace_count_ = 0;
 };
 
 struct WPH264DecoderTemplateAdapter {
@@ -574,6 +596,11 @@ public:
             return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
         }
         codec_ = *inst;
+        if (isTraceEnabled()) {
+            std::fprintf(stderr, "[wp_bridge] Encoder::InitEncode H264 %ux%u startBitrate=%u\n",
+                         inst->width, inst->height, inst->startBitrate);
+            std::fflush(stderr);
+        }
         return WEBRTC_VIDEO_CODEC_OK;
     }
 
@@ -627,6 +654,8 @@ public:
         encoded_image._encodedWidth = static_cast<uint32_t>(enc_buf->width());
         encoded_image._encodedHeight = static_cast<uint32_t>(enc_buf->height());
         encoded_image.rotation_ = enc_buf->rotation();
+        encoded_image.capture_time_ms_ = input_frame.render_time_ms();
+        encoded_image.content_type_ = webrtc::VideoContentType::SCREENSHARE;
 
         const uint32_t rtp_ts = input_frame.rtp_timestamp() != 0
                                     ? input_frame.rtp_timestamp()
@@ -651,7 +680,18 @@ public:
         codec_info.codecSpecific.H264.idr_frame = is_key;
         codec_info.codecSpecific.H264.base_layer_sync = false;
 
-        callback_->OnEncodedImage(encoded_image, &codec_info);
+        const auto res = callback_->OnEncodedImage(encoded_image, &codec_info);
+        if (isTraceEnabled() && encode_trace_count_++ < 3) {
+            std::fprintf(stderr,
+                         "[wp_bridge] Encoder::Encode size=%zu %ux%u key=%d qp=%d res=%d\n",
+                         encoded_image.size(),
+                         encoded_image._encodedWidth,
+                         encoded_image._encodedHeight,
+                         is_key ? 1 : 0,
+                         encoded_image.qp_,
+                         static_cast<int>(res.error));
+            std::fflush(stderr);
+        }
         return WEBRTC_VIDEO_CODEC_OK;
     }
 
@@ -673,6 +713,7 @@ private:
     webrtc::VideoCodec codec_{};
     webrtc::H264BitstreamParser bitstream_parser_;
     std::string session_id_;
+    int encode_trace_count_ = 0;
 };
 
 class WPH264EncoderFactory : public webrtc::VideoEncoderFactory {
@@ -729,18 +770,47 @@ public:
         }
         auto buf = rtc::make_ref_counted<WPVideoEncodedFrameBuffer>(
             data, static_cast<size_t>(size), width, height, is_keyframe, rotation, session_id_);
-        const int64_t ts_us = (pts_ms > 0 ? pts_ms : rtc::TimeMillis()) * 1000;
+        int64_t ts_us = 0;
+        {
+            std::lock_guard<std::mutex> lk(ts_mutex_);
+            const int64_t now_us = rtc::TimeMicros();
+            ts_us = now_us;
+            if (pts_ms > 0) {
+                const int64_t raw_us = pts_ms * 1000;
+                if (!has_pts_offset_) {
+                    pts_offset_us_ = now_us - raw_us;
+                    has_pts_offset_ = true;
+                }
+                ts_us = raw_us + pts_offset_us_;
+            }
+            if (ts_us <= last_ts_us_) {
+                ts_us = last_ts_us_ + 1000;
+            }
+            last_ts_us_ = ts_us;
+        }
         webrtc::VideoFrame frame = webrtc::VideoFrame::Builder()
                                        .set_video_frame_buffer(buf)
                                        .set_timestamp_us(ts_us)
                                        .set_rotation(rotation)
                                        .build();
+        if (isTraceEnabled() && push_trace_count_++ < 3) {
+            std::fprintf(stderr,
+                         "[wp_bridge] Capturer::pushEncodedFrame size=%d %dx%d key=%d wanted=%d\n",
+                         size, width, height, is_keyframe ? 1 : 0,
+                         broadcaster_.frame_wanted() ? 1 : 0);
+            std::fflush(stderr);
+        }
         broadcaster_.OnFrame(frame);
     }
 
 private:
     std::string session_id_;
     rtc::VideoBroadcaster broadcaster_;
+    std::mutex ts_mutex_;
+    bool has_pts_offset_ = false;
+    int64_t pts_offset_us_ = 0;
+    int64_t last_ts_us_ = 0;
+    int push_trace_count_ = 0;
 };
 
 class WPPusherTrackSource : public webrtc::Notifier<webrtc::VideoTrackSourceInterface> {
@@ -1268,6 +1338,10 @@ public:
         if (closed_.load() || !receiver) return;
         auto track = receiver->track();
         if (!track) return;
+        if (isTraceEnabled()) {
+            std::fprintf(stderr, "[wp_bridge] PeerSession::OnAddTrack kind=%s\n", track->kind().c_str());
+            std::fflush(stderr);
+        }
         if (track->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
             rtc::scoped_refptr<webrtc::VideoTrackInterface> video_track(
                 static_cast<webrtc::VideoTrackInterface*>(track.get()));
@@ -1392,12 +1466,6 @@ private:
     std::vector<rtc::scoped_refptr<webrtc::VideoTrackInterface>> remote_video_tracks_;
     std::vector<rtc::scoped_refptr<webrtc::AudioTrackInterface>> remote_audio_tracks_;
 };
-
-bool isEnvFlagTruthy(const char* name) {
-    const char* v = std::getenv(name);
-    if (!v) return false;
-    return std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "TRUE") == 0;
-}
 
 }  // namespace
 

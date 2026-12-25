@@ -360,6 +360,7 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
     inc_dir = stage_dir / "include"
     smoke_env = env.copy()
+    smoke_env["WP_WEBRTC_TRACE"] = "1"
 
     if target == "windows-x64":
         exe = work_dir / "smoke_test.exe"
