@@ -483,6 +483,41 @@ def audit_ios_framework(framework_dir: Path, expected_arch: str, env: dict[str, 
     )
 
 
+def patch_ios_subframeworks_if_needed(src_dir: Path, env: dict[str, str]) -> None:
+    """Support iOS 26+ SDKs where Apple relocated UIUtilities.framework into System/Library/SubFrameworks."""
+    try:
+        sdk_path = run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], env=env, capture=True).stdout.strip()
+    except Exception:
+        return
+    if not sdk_path or not (Path(sdk_path) / "System" / "Library" / "SubFrameworks").is_dir():
+        return
+
+    ios_gn = src_dir / "build" / "config" / "ios" / "BUILD.gn"
+    if not ios_gn.is_file():
+        return
+    text = ios_gn.read_text(encoding="utf-8")
+    if "System/Library/SubFrameworks" in text:
+        return
+
+    m = re.search(r'(config\s*\(\s*"runtime_library"\s*\)\s*\{.*?ldflags\s*=\s*common_flags)', text, flags=re.S)
+    if not m:
+        raise RuntimeError(f"Could not locate config(\"runtime_library\") / ldflags = common_flags in {ios_gn}")
+
+    addition = (
+        "\n  # iOS 26+ SDK moved UIUtilities.framework under System/Library/SubFrameworks\n"
+        "  cflags += [\n"
+        '    "-iframework",\n'
+        '    _sdk_root + "/System/Library/SubFrameworks",\n'
+        "  ]\n"
+        "  ldflags += [\n"
+        '    "-F" + _sdk_root + "/System/Library/SubFrameworks",\n'
+        "  ]"
+    )
+    new_text = text[:m.end()] + addition + text[m.end():]
+    ios_gn.write_text(new_text, encoding="utf-8")
+    print(f"[INFO] Patched {ios_gn} with System/Library/SubFrameworks for iOS 26+ SDK ({sdk_path})", flush=True)
+
+
 def build_and_package_ios_xcframework(
     src_dir: Path,
     out_dir: Path,
@@ -492,6 +527,7 @@ def build_and_package_ios_xcframework(
     upstream_rev: str,
     env: dict[str, str],
 ) -> Path:
+    patch_ios_subframeworks_if_needed(src_dir, env)
     gn_bin = resolve_tool("gn", depot_tools)
     ninja_bin = resolve_tool("ninja", depot_tools)
 
