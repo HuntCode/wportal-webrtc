@@ -167,10 +167,10 @@ jobs:
             DEPOT_DIR="${RUNNER_TEMP}/depot_tools"
           fi
           git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${DEPOT_DIR}"
+          export DEPOT_DIR
           echo "DEPOT_TOOLS=${DEPOT_DIR}" >> "${GITHUB_ENV}"
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
-            cmd.exe /c "$(cygpath -w "${DEPOT_DIR}/update_depot_tools.bat")"
-            cmd.exe /c "$(cygpath -w "${DEPOT_DIR}/gclient.bat") --version"
+            python3 -c "import os, subprocess; d=os.environ['DEPOT_DIR']; subprocess.run([os.path.join(d, 'update_depot_tools.bat')], cwd=d, check=True); subprocess.run([os.path.join(d, 'gclient.bat'), '--version'], cwd=d, check=True)"
           else
             "${DEPOT_DIR}/ensure_bootstrap"
             "${DEPOT_DIR}/gclient" --version
