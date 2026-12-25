@@ -85,7 +85,6 @@ rtc_shared_library("wp_webrtc_bridge") {
   } else if (is_android) {
     suppressed_configs += [
       "//build/config/android:hide_all_but_jni_onload",
-      "//build/config/android:hide_all_but_jni",
     ]
     ldflags = [
       "-Wl,--version-script=" +

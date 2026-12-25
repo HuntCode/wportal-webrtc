@@ -170,15 +170,25 @@ def inject_bridge(src_dir: Path) -> None:
 
     root_gn = src_dir / "BUILD.gn"
     gn_text = root_gn.read_text(encoding="utf-8")
+    vis_entry = '"//wportal_bridge:wp_webrtc_bridge"'
+    if vis_entry not in gn_text:
+        if '":webrtc_lib_link_test"' in gn_text:
+            gn_text = gn_text.replace(
+                '":webrtc_lib_link_test"',
+                f'":webrtc_lib_link_test", {vis_entry}',
+                1,
+            )
+        else:
+            raise RuntimeError("Could not locate ':webrtc_lib_link_test' visibility entry in root BUILD.gn")
     marker = 'group("wportal_bridge_all")'
     if marker not in gn_text:
-        snippet = (
+        gn_text += (
             "\n# WPortal WebRTC pure C-ABI shared library entrypoint\n"
             'group("wportal_bridge_all") {\n'
             '  deps = [ "//wportal_bridge:wp_webrtc_bridge" ]\n'
             "}\n"
         )
-        root_gn.write_text(gn_text + snippet, encoding="utf-8")
+    root_gn.write_text(gn_text, encoding="utf-8")
     print(f"[INFO] Injected bridge into {dst}", flush=True)
 
 
