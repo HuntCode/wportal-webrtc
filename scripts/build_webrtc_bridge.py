@@ -82,11 +82,34 @@ def sha256_file(path: Path) -> str:
 def build_env(depot_tools: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["PATH"] = str(depot_tools) + os.pathsep + env.get("PATH", "")
-    env["DEPOT_TOOLS_UPDATE"] = "0"
     if os.name == "nt":
         env["DEPOT_TOOLS_WIN_TOOLCHAIN"] = "0"
         env.setdefault("GYP_MSVS_VERSION", "2022")
     return env
+
+
+def ensure_depot_tools_bootstrapped(depot_tools: Path, env: dict[str, str]) -> None:
+    if (depot_tools / "python3_bin_reldir.txt").exists():
+        return
+    boot_env = env.copy()
+    boot_env.pop("DEPOT_TOOLS_UPDATE", None)
+    if os.name == "nt":
+        for name in ("update_depot_tools.bat", "gclient.bat"):
+            cand = depot_tools / name
+            if cand.exists():
+                cmd = [str(cand)] if name == "update_depot_tools.bat" else [str(cand), "--version"]
+                run(cmd, cwd=depot_tools, env=boot_env)
+                if (depot_tools / "python3_bin_reldir.txt").exists():
+                    return
+    else:
+        for name in ("ensure_bootstrap", "update_depot_tools"):
+            cand = depot_tools / name
+            if cand.exists():
+                run([str(cand)], cwd=depot_tools, env=boot_env)
+                if (depot_tools / "python3_bin_reldir.txt").exists():
+                    return
+    if not (depot_tools / "python3_bin_reldir.txt").exists():
+        raise RuntimeError(f"Failed to bootstrap depot_tools in {depot_tools} (python3_bin_reldir.txt missing)")
 
 
 def resolve_tool(name: str, depot_tools: Path) -> str:
@@ -479,6 +502,8 @@ def main() -> int:
     checkout_dir = args.checkout_dir.resolve()
     out_dir = args.out_dir.resolve()
     env = build_env(depot_tools)
+    ensure_depot_tools_bootstrapped(depot_tools, env)
+    env["DEPOT_TOOLS_UPDATE"] = "0"
     spec = TARGET_SPECS[args.target]
     version_tag = f"wportal-webrtc-{args.version}"
 

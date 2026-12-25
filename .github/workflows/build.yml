@@ -155,7 +155,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Clone depot_tools
+      - name: Clone & Bootstrap depot_tools
         shell: bash
         env:
           DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
@@ -169,9 +169,13 @@ jobs:
           git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "${DEPOT_DIR}"
           echo "DEPOT_TOOLS=${DEPOT_DIR}" >> "${GITHUB_ENV}"
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
-            # Bootstrap depot_tools python/cipd wrappers on Windows
+            cmd.exe /c "$(cygpath -w "${DEPOT_DIR}/update_depot_tools.bat")"
             cmd.exe /c "$(cygpath -w "${DEPOT_DIR}/gclient.bat") --version"
+          else
+            "${DEPOT_DIR}/ensure_bootstrap"
+            "${DEPOT_DIR}/gclient" --version
           fi
+          ls -la "${DEPOT_DIR}/python3_bin_reldir.txt"
 
       - name: Build, Audit & Smoke-Test wp_webrtc_bridge (${{ matrix.target }})
         shell: bash
