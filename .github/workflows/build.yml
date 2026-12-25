@@ -63,8 +63,8 @@ jobs:
               {"target": "windows-arm64", "os": "windows-2022", "smoke": False},
               {"target": "linux-x64", "os": "ubuntu-24.04", "smoke": True},
               {"target": "linux-arm64", "os": "ubuntu-24.04", "smoke": False},
-              {"target": "macos-arm64", "os": "macos-latest", "smoke": True},
-              {"target": "macos-x64", "os": "macos-latest", "smoke": False},
+              {"target": "macos-arm64", "os": "macos-14", "smoke": True},
+              {"target": "macos-x64", "os": "macos-15-intel", "smoke": True},
               {"target": "android-arm64-v8a", "os": "ubuntu-24.04", "smoke": False},
           ]
           raw_filter = "${{ inputs.targets }}".strip()

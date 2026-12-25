@@ -378,7 +378,23 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
             cwd=work_dir,
             env=env,
         )
-        run([str(exe)], cwd=work_dir, env=env)
+        fw_rule = "wportal_webrtc_smoke_test_in"
+        subprocess.run(
+            [
+                "netsh", "advfirewall", "firewall", "add", "rule",
+                f"name={fw_rule}", "dir=in", "action=allow", f"program={exe}", "enable=yes",
+            ],
+            check=False,
+            capture_output=True,
+        )
+        try:
+            run([str(exe)], cwd=work_dir, env=env)
+        finally:
+            subprocess.run(
+                ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={fw_rule}"],
+                check=False,
+                capture_output=True,
+            )
     elif target == "linux-x64":
         exe = work_dir / "smoke_test"
         lib_dir = stage_dir / "lib"
@@ -398,7 +414,12 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
             env=env,
         )
         run([str(exe)], cwd=work_dir, env=env)
-    elif target == "macos-arm64":
+    elif target in ("macos-arm64", "macos-x64"):
+        host_arch = platform.machine().lower()
+        want_arm = target == "macos-arm64"
+        if (want_arm and host_arch not in ("arm64", "aarch64")) or (not want_arm and host_arch not in ("x86_64", "amd64")):
+            print(f"[INFO] Skipping macOS smoke test for cross-compiled target '{target}' on host '{host_arch}'.", flush=True)
+            return
         exe = work_dir / "smoke_test"
         lib_dir = stage_dir / "lib"
         run(

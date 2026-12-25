@@ -44,7 +44,10 @@ static void on_local_sdp(void* ud, const char* sid, const char* sdp_type, const 
 
 static void on_ice_candidate(void* ud, const char* sid, const char* mid, int mline, const char* cand) {
     PeerCtx* ctx = (PeerCtx*)ud;
-    wp_rtc_session_add_ice_candidate(ctx->peer, sid, mid, mline, cand);
+    bool ok = wp_rtc_session_add_ice_candidate(ctx->peer, sid, mid, mline, cand);
+    printf("[%s] ice candidate (mid=%s mline=%d added=%d): %s\n",
+           ctx->name, mid ? mid : "", mline, ok ? 1 : 0, cand ? cand : "");
+    fflush(stdout);
 }
 
 static void on_connection_state(void* ud, const char* sid, int state) {
@@ -73,11 +76,12 @@ static void on_pcm_audio(void* ud, const char* sid, const int16_t* pcm, int bits
     PeerCtx* ctx = (PeerCtx*)ud;
     (void)sid;
     (void)pcm;
-    if (frames > 0) {
+    if (ctx->connected && frames > 0) {
         ctx->pcm_frames++;
         if (ctx->pcm_frames == 1) {
-            printf("[%s] received first PCM audio frame: bits=%d rate=%d ch=%d frames=%d\n",
+            printf("[%s] received first post-connect PCM audio frame: bits=%d rate=%d ch=%d frames=%d\n",
                    ctx->name, bits, rate, ch, frames);
+            fflush(stdout);
         }
     }
 }
@@ -156,7 +160,7 @@ int main(void) {
     }
 
     int waited_ms = 0;
-    while (waited_ms < 10000 && (!pusher_ctx.connected || !receiver_ctx.connected)) {
+    while (waited_ms < 15000 && (!pusher_ctx.connected || !receiver_ctx.connected)) {
         sleep_ms(50);
         waited_ms += 50;
     }

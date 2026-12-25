@@ -31,13 +31,6 @@ rtc_shared_library("wp_webrtc_bridge") {
 
   deps = [
     "//:webrtc",
-    "//api:create_peerconnection_factory",
-    "//api:libjingle_peerconnection_api",
-    "//api/audio_codecs:builtin_audio_decoder_factory",
-    "//api/audio_codecs:builtin_audio_encoder_factory",
-    "//api/video_codecs:video_decoder_factory_template",
-    "//api/video_codecs:video_decoder_factory_template_libvpx_vp8_adapter",
-    "//api/video_codecs:video_decoder_factory_template_libvpx_vp9_adapter",
   ]
 
   if (is_win) {

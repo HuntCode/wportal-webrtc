@@ -804,6 +804,28 @@ public:
         std::weak_ptr<PeerSession> session_;
     };
 
+    class SetRemoteDescObserverProxy : public webrtc::SetSessionDescriptionObserver {
+    public:
+        static rtc::scoped_refptr<SetRemoteDescObserverProxy> Create(
+            std::weak_ptr<PeerSession> session) {
+            return rtc::make_ref_counted<SetRemoteDescObserverProxy>(std::move(session));
+        }
+
+        explicit SetRemoteDescObserverProxy(std::weak_ptr<PeerSession> session)
+            : session_(std::move(session)) {}
+
+        void OnSuccess() override {
+            if (auto s = session_.lock()) {
+                s->onRemoteDescriptionApplied();
+            }
+        }
+
+        void OnFailure(webrtc::RTCError) override {}
+
+    private:
+        std::weak_ptr<PeerSession> session_;
+    };
+
     PeerSession(const std::string& session_id,
                 const WPRtcCallbacks& callbacks,
                 rtc::scoped_refptr<WPVirtualAudioDeviceModule> adm)
@@ -856,7 +878,7 @@ public:
         }
 
         pc_->SetRemoteDescription(
-            DummySetSessionDescObserver::Create().get(), remote_desc.release());
+            SetRemoteDescObserverProxy::Create(weak_from_this()).get(), remote_desc.release());
 
         webrtc::PeerConnectionInterface::RTCOfferAnswerOptions opts;
         pc_->CreateAnswer(CreateSdpObserverProxy::Create(weak_from_this()).get(), opts);
@@ -931,7 +953,7 @@ public:
             return false;
         }
         pc_->SetRemoteDescription(
-            DummySetSessionDescObserver::Create().get(), remote_desc.release());
+            SetRemoteDescObserverProxy::Create(weak_from_this()).get(), remote_desc.release());
         return true;
     }
 
@@ -1006,12 +1028,38 @@ public:
     bool addIceCandidate(const std::string& sdp_mid,
                          int sdp_mline_index,
                          const std::string& candidate_str) {
-        if (!pc_ || closed_.load()) return false;
+        if (closed_.load()) return false;
+        {
+            std::lock_guard<std::mutex> lk(ice_cand_mutex_);
+            if (!pc_ || !remote_desc_set_) {
+                pending_remote_candidates_.push_back({sdp_mid, sdp_mline_index, candidate_str});
+                return true;
+            }
+        }
         webrtc::SdpParseError err;
         std::unique_ptr<webrtc::IceCandidateInterface> cand(
             webrtc::CreateIceCandidate(sdp_mid, sdp_mline_index, candidate_str, &err));
         if (!cand) return false;
         return pc_->AddIceCandidate(cand.get());
+    }
+
+    void onRemoteDescriptionApplied() {
+        if (closed_.load()) return;
+        std::vector<PendingIceCandidate> to_flush;
+        {
+            std::lock_guard<std::mutex> lk(ice_cand_mutex_);
+            remote_desc_set_ = true;
+            to_flush.swap(pending_remote_candidates_);
+        }
+        if (!pc_) return;
+        for (const auto& item : to_flush) {
+            webrtc::SdpParseError err;
+            std::unique_ptr<webrtc::IceCandidateInterface> cand(
+                webrtc::CreateIceCandidate(item.sdp_mid, item.sdp_mline_index, item.candidate, &err));
+            if (cand) {
+                pc_->AddIceCandidate(cand.get());
+            }
+        }
     }
 
     bool requestKeyFrame() {
@@ -1087,10 +1135,10 @@ public:
             delete desc;
             return;
         }
-        pc_->SetLocalDescription(DummySetSessionDescObserver::Create().get(), desc);
         std::string sdp;
         desc->ToString(&sdp);
         std::string type = webrtc::SdpTypeToString(desc->GetType());
+        pc_->SetLocalDescription(DummySetSessionDescObserver::Create().get(), desc);
         if (callbacks_.on_local_sdp) {
             callbacks_.on_local_sdp(
                 callbacks_.user_data, session_id_.c_str(), type.c_str(), sdp.c_str());
@@ -1282,6 +1330,14 @@ private:
     rtc::scoped_refptr<webrtc::AudioTrackInterface> audio_track_;
     std::mutex audio_buf_mutex_;
     std::vector<uint8_t> audio_accumulator_;
+    struct PendingIceCandidate {
+        std::string sdp_mid;
+        int sdp_mline_index;
+        std::string candidate;
+    };
+    std::mutex ice_cand_mutex_;
+    bool remote_desc_set_ = false;
+    std::vector<PendingIceCandidate> pending_remote_candidates_;
     std::mutex dc_mutex_;
     rtc::scoped_refptr<webrtc::DataChannelInterface> data_channel_;
     std::mutex remote_tracks_mutex_;
@@ -1445,16 +1501,21 @@ WP_RTC_BRIDGE_API bool wp_rtc_session_accept_offer(WPRtcEngineHandle engine,
     }
 
     auto sess = std::make_shared<PeerSession>(session_id, engine->callbacks, engine->adm);
+    {
+        std::lock_guard<std::mutex> lock(engine->mutex);
+        engine->sessions[session_id] = sess;
+    }
     if (!sess->initAndAcceptOffer(engine->factory.get(),
                                   ice_copy,
                                   force_relay_copy,
                                   sdp_type ? sdp_type : "offer",
                                   sdp)) {
-        return false;
-    }
-    {
         std::lock_guard<std::mutex> lock(engine->mutex);
-        engine->sessions[session_id] = std::move(sess);
+        auto it = engine->sessions.find(session_id);
+        if (it != engine->sessions.end() && it->second == sess) {
+            engine->sessions.erase(it);
+        }
+        return false;
     }
     return true;
 }
@@ -1481,12 +1542,17 @@ WP_RTC_BRIDGE_API bool wp_rtc_pusher_create_offer(WPRtcEngineHandle engine,
     }
 
     auto sess = std::make_shared<PeerSession>(session_id, engine->callbacks, engine->adm);
-    if (!sess->initAndCreateOffer(engine->factory.get(), ice_copy, force_relay_copy)) {
-        return false;
-    }
     {
         std::lock_guard<std::mutex> lock(engine->mutex);
-        engine->sessions[session_id] = std::move(sess);
+        engine->sessions[session_id] = sess;
+    }
+    if (!sess->initAndCreateOffer(engine->factory.get(), ice_copy, force_relay_copy)) {
+        std::lock_guard<std::mutex> lock(engine->mutex);
+        auto it = engine->sessions.find(session_id);
+        if (it != engine->sessions.end() && it->second == sess) {
+            engine->sessions.erase(it);
+        }
+        return false;
     }
     return true;
 }
