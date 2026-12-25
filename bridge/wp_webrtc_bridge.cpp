@@ -54,8 +54,19 @@
 #include "modules/audio_device/include/audio_device.h"
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
+#include "rtc_base/logging.h"
+#include "rtc_base/ssl_adapter.h"
 #include "rtc_base/thread.h"
 #include "rtc_base/time_utils.h"
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#endif
+
+#include <cstdio>
 
 #ifndef WP_RTC_BRIDGE_VERSION
 #define WP_RTC_BRIDGE_VERSION "wportal-webrtc-dev"
@@ -762,17 +773,8 @@ private:
     std::unique_ptr<WPPusherVideoCapturer> capturer_;
 };
 
-class DummySetSessionDescObserver : public webrtc::SetSessionDescriptionObserver {
-public:
-    static rtc::scoped_refptr<DummySetSessionDescObserver> Create() {
-        return rtc::make_ref_counted<DummySetSessionDescObserver>();
-    }
-    void OnSuccess() override {}
-    void OnFailure(webrtc::RTCError) override {}
-};
-
 // ============================================================================
-// 8. Per-Client PeerSession & Lifetime-Safe CreateSdpObserverProxy
+// 8. Per-Client PeerSession & Lifetime-Safe Observer Proxies
 // ============================================================================
 class PeerSession : public std::enable_shared_from_this<PeerSession>,
                     public webrtc::PeerConnectionObserver,
@@ -798,7 +800,10 @@ public:
             }
         }
 
-        void OnFailure(webrtc::RTCError) override {}
+        void OnFailure(webrtc::RTCError err) override {
+            std::fprintf(stderr, "[wp_webrtc_bridge] CreateSessionDescription failed: %s\n", err.message());
+            std::fflush(stderr);
+        }
 
     private:
         std::weak_ptr<PeerSession> session_;
@@ -820,10 +825,47 @@ public:
             }
         }
 
-        void OnFailure(webrtc::RTCError) override {}
+        void OnFailure(webrtc::RTCError err) override {
+            std::fprintf(stderr, "[wp_webrtc_bridge] SetRemoteDescription failed: %s\n", err.message());
+            std::fflush(stderr);
+        }
 
     private:
         std::weak_ptr<PeerSession> session_;
+    };
+
+    class SetLocalDescObserverProxy : public webrtc::SetSessionDescriptionObserver {
+    public:
+        static rtc::scoped_refptr<SetLocalDescObserverProxy> Create(
+            std::weak_ptr<PeerSession> session,
+            std::string sdp_type,
+            std::string sdp) {
+            return rtc::make_ref_counted<SetLocalDescObserverProxy>(
+                std::move(session), std::move(sdp_type), std::move(sdp));
+        }
+
+        SetLocalDescObserverProxy(std::weak_ptr<PeerSession> session,
+                                  std::string sdp_type,
+                                  std::string sdp)
+            : session_(std::move(session))
+            , sdp_type_(std::move(sdp_type))
+            , sdp_(std::move(sdp)) {}
+
+        void OnSuccess() override {
+            if (auto s = session_.lock()) {
+                s->onLocalDescriptionApplied(sdp_type_, sdp_);
+            }
+        }
+
+        void OnFailure(webrtc::RTCError err) override {
+            std::fprintf(stderr, "[wp_webrtc_bridge] SetLocalDescription failed: %s\n", err.message());
+            std::fflush(stderr);
+        }
+
+    private:
+        std::weak_ptr<PeerSession> session_;
+        std::string sdp_type_;
+        std::string sdp_;
     };
 
     PeerSession(const std::string& session_id,
@@ -1138,7 +1180,13 @@ public:
         std::string sdp;
         desc->ToString(&sdp);
         std::string type = webrtc::SdpTypeToString(desc->GetType());
-        pc_->SetLocalDescription(DummySetSessionDescObserver::Create().get(), desc);
+        pc_->SetLocalDescription(
+            SetLocalDescObserverProxy::Create(weak_from_this(), std::move(type), std::move(sdp)).get(),
+            desc);
+    }
+
+    void onLocalDescriptionApplied(const std::string& type, const std::string& sdp) {
+        if (closed_.load()) return;
         if (callbacks_.on_local_sdp) {
             callbacks_.on_local_sdp(
                 callbacks_.user_data, session_id_.c_str(), type.c_str(), sdp.c_str());
@@ -1375,6 +1423,20 @@ WP_RTC_BRIDGE_API const char* wp_rtc_bridge_version(void) {
 }
 
 WP_RTC_BRIDGE_API WPRtcEngineHandle wp_rtc_engine_create(const WPRtcCallbacks* callbacks) {
+    static std::once_flag s_runtime_init_once;
+    std::call_once(s_runtime_init_once, []() {
+#if defined(_WIN32)
+        WSADATA wsa_data{};
+        WSAStartup(MAKEWORD(2, 2), &wsa_data);
+#endif
+        rtc::InitializeSSL();
+    });
+
+    if (isEnvFlagTruthy("WP_WEBRTC_DEBUG_LOG")) {
+        rtc::LogMessage::LogToDebug(rtc::LS_INFO);
+        rtc::LogMessage::SetLogToStderr(true);
+    }
+
     auto* eng = new WPRtcEngineOpaque();
     eng->force_relay = isEnvFlagTruthy("WP_WEBRTC_FORCE_RELAY");
     eng->encoder_hub = std::make_shared<EncoderCallbackHub>();

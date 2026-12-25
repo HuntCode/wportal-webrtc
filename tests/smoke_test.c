@@ -34,6 +34,7 @@ typedef struct {
 static void on_local_sdp(void* ud, const char* sid, const char* sdp_type, const char* sdp) {
     PeerCtx* ctx = (PeerCtx*)ud;
     printf("[%s] local SDP (%s), len=%zu\n", ctx->name, sdp_type, strlen(sdp));
+    fflush(stdout);
     ctx->sdp_count++;
     if (strcmp(sdp_type, "offer") == 0) {
         wp_rtc_session_accept_offer(ctx->peer, sid, sdp_type, sdp);
@@ -54,6 +55,7 @@ static void on_connection_state(void* ud, const char* sid, int state) {
     PeerCtx* ctx = (PeerCtx*)ud;
     (void)sid;
     printf("[%s] connection state -> %d\n", ctx->name, state);
+    fflush(stdout);
     if (state == 1) {
         ctx->connected = 1;
     }

@@ -359,6 +359,8 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
     work_dir = stage_dir / "_smoke"
     work_dir.mkdir(parents=True, exist_ok=True)
     inc_dir = stage_dir / "include"
+    smoke_env = env.copy()
+    smoke_env["WP_WEBRTC_DEBUG_LOG"] = "1"
 
     if target == "windows-x64":
         exe = work_dir / "smoke_test.exe"
@@ -388,7 +390,7 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
             capture_output=True,
         )
         try:
-            run([str(exe)], cwd=work_dir, env=env)
+            run([str(exe)], cwd=work_dir, env=smoke_env)
         finally:
             subprocess.run(
                 ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={fw_rule}"],
@@ -413,7 +415,7 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
             cwd=work_dir,
             env=env,
         )
-        run([str(exe)], cwd=work_dir, env=env)
+        run([str(exe)], cwd=work_dir, env=smoke_env)
     elif target in ("macos-arm64", "macos-x64"):
         host_arch = platform.machine().lower()
         want_arm = target == "macos-arm64"
@@ -437,7 +439,7 @@ def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
             cwd=work_dir,
             env=env,
         )
-        run([str(exe)], cwd=work_dir, env=env)
+        run([str(exe)], cwd=work_dir, env=smoke_env)
     else:
         print(f"[INFO] Skipping host smoke test for cross-compiled target '{target}'.", flush=True)
         return
