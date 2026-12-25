@@ -1,0 +1,18 @@
+LIBRARY wp_webrtc_bridge
+EXPORTS
+    wp_rtc_bridge_version
+    wp_rtc_engine_create
+    wp_rtc_engine_destroy
+    wp_rtc_engine_clear_ice_servers
+    wp_rtc_engine_add_ice_server
+    wp_rtc_engine_set_force_relay
+    wp_rtc_session_accept_offer
+    wp_rtc_pusher_create_offer
+    wp_rtc_pusher_accept_answer
+    wp_rtc_pusher_push_h264_frame
+    wp_rtc_pusher_push_pcm_audio
+    wp_rtc_session_add_ice_candidate
+    wp_rtc_session_request_keyframe
+    wp_rtc_session_set_video_rotation
+    wp_rtc_session_send_data
+    wp_rtc_session_close

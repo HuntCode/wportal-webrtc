@@ -1,0 +1,116 @@
+# WPortal WebRTC Pure C-ABI Bridge GN target
+# Injected into upstream WebRTC source tree at //wportal_bridge/BUILD.gn
+
+import("//webrtc.gni")
+
+declare_args() {
+  wp_rtc_bridge_version = "wportal-webrtc-dev"
+}
+
+rtc_shared_library("wp_webrtc_bridge") {
+  output_name = "wp_webrtc_bridge"
+
+  sources = [
+    "wp_webrtc_bridge.cpp",
+    "wp_webrtc_bridge.h",
+  ]
+
+  defines = [
+    "WP_BUILDING_RTC_BRIDGE_DLL",
+    "WP_RTC_BRIDGE_VERSION=\"$wp_rtc_bridge_version\"",
+  ]
+
+  include_dirs = [
+    ".",
+    "//",
+    "//third_party/abseil-cpp",
+  ]
+
+  suppressed_configs += [ "//build/config/compiler:chromium_code" ]
+  configs += [ "//build/config/compiler:no_chromium_code" ]
+
+  deps = [
+    "//:webrtc",
+    "//api:create_peerconnection_factory",
+    "//api:libjingle_peerconnection_api",
+    "//api/audio_codecs:builtin_audio_decoder_factory",
+    "//api/audio_codecs:builtin_audio_encoder_factory",
+    "//api/video_codecs:video_decoder_factory_template",
+    "//api/video_codecs:video_decoder_factory_template_libvpx_vp8_adapter",
+    "//api/video_codecs:video_decoder_factory_template_libvpx_vp9_adapter",
+  ]
+
+  if (is_win) {
+    sources += [ "wp_webrtc_bridge.def" ]
+    libs = [
+      "ws2_32.lib",
+      "winmm.lib",
+      "secur32.lib",
+      "crypt32.lib",
+      "iphlpapi.lib",
+      "ole32.lib",
+      "oleaut32.lib",
+      "user32.lib",
+      "gdi32.lib",
+      "advapi32.lib",
+      "shell32.lib",
+      "shlwapi.lib",
+      "version.lib",
+    ]
+  } else if (is_mac) {
+    ldflags = [
+      "-Wl,-install_name,@rpath/libwp_webrtc_bridge.dylib",
+      "-Wl,-exported_symbols_list," +
+          rebase_path("wp_webrtc_bridge_macos.exp", root_build_dir),
+      "-Wl,-dead_strip",
+    ]
+    inputs = [ "wp_webrtc_bridge_macos.exp" ]
+    frameworks = [
+      "ApplicationServices.framework",
+      "AudioToolbox.framework",
+      "AVFoundation.framework",
+      "CoreAudio.framework",
+      "CoreFoundation.framework",
+      "CoreGraphics.framework",
+      "CoreMedia.framework",
+      "CoreServices.framework",
+      "CoreVideo.framework",
+      "Foundation.framework",
+      "IOKit.framework",
+      "IOSurface.framework",
+      "Security.framework",
+      "SystemConfiguration.framework",
+      "VideoToolbox.framework",
+    ]
+  } else if (is_android) {
+    suppressed_configs += [
+      "//build/config/android:hide_all_but_jni_onload",
+      "//build/config/android:hide_all_but_jni",
+    ]
+    ldflags = [
+      "-Wl,--version-script=" +
+          rebase_path("wp_webrtc_bridge.lds", root_build_dir),
+      "-Wl,--exclude-libs,ALL",
+      "-Wl,--gc-sections",
+      "-Wl,-z,max-page-size=16384",
+    ]
+    inputs = [ "wp_webrtc_bridge.lds" ]
+    libs = [
+      "log",
+      "android",
+    ]
+  } else if (is_linux) {
+    ldflags = [
+      "-Wl,--version-script=" +
+          rebase_path("wp_webrtc_bridge.lds", root_build_dir),
+      "-Wl,--exclude-libs,ALL",
+      "-Wl,--gc-sections",
+    ]
+    inputs = [ "wp_webrtc_bridge.lds" ]
+    libs = [
+      "pthread",
+      "dl",
+      "rt",
+    ]
+  }
+}

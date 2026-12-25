@@ -1,0 +1,8 @@
+build/
+dist/
+out/
+depot_tools/
+webrtc_checkout/
+__pycache__/
+*.pyc
+.DS_Store

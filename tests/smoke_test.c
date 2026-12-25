@@ -1,0 +1,221 @@
+/*
+ * Pure C loopback smoke test for wp_webrtc_bridge shared library.
+ * Compiled by the host compiler (MSVC /MD, GCC, Apple Clang) to prove ABI
+ * compatibility, SDP/ICE negotiation, zero-copy H.264 passthrough, virtual ADM
+ * PCM audio transport, DataChannel delivery, and deadlock-free teardown.
+ */
+
+#include "wp_webrtc_bridge.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+static void sleep_ms(int ms) { Sleep((DWORD)ms); }
+#else
+#include <unistd.h>
+static void sleep_ms(int ms) { usleep((useconds_t)ms * 1000); }
+#endif
+
+typedef struct {
+    WPRtcEngineHandle peer;
+    const char* name;
+    volatile int connected;
+    volatile int sdp_count;
+    volatile int h264_frames;
+    volatile int pcm_frames;
+    volatile int dc_messages;
+    volatile int ping_received;
+} PeerCtx;
+
+static void on_local_sdp(void* ud, const char* sid, const char* sdp_type, const char* sdp) {
+    PeerCtx* ctx = (PeerCtx*)ud;
+    printf("[%s] local SDP (%s), len=%zu\n", ctx->name, sdp_type, strlen(sdp));
+    ctx->sdp_count++;
+    if (strcmp(sdp_type, "offer") == 0) {
+        wp_rtc_session_accept_offer(ctx->peer, sid, sdp_type, sdp);
+    } else if (strcmp(sdp_type, "answer") == 0) {
+        wp_rtc_pusher_accept_answer(ctx->peer, sid, sdp_type, sdp);
+    }
+}
+
+static void on_ice_candidate(void* ud, const char* sid, const char* mid, int mline, const char* cand) {
+    PeerCtx* ctx = (PeerCtx*)ud;
+    wp_rtc_session_add_ice_candidate(ctx->peer, sid, mid, mline, cand);
+}
+
+static void on_connection_state(void* ud, const char* sid, int state) {
+    PeerCtx* ctx = (PeerCtx*)ud;
+    (void)sid;
+    printf("[%s] connection state -> %d\n", ctx->name, state);
+    if (state == 1) {
+        ctx->connected = 1;
+    }
+}
+
+static void on_encoded_h264(void* ud, const char* sid, const uint8_t* data, int size, int64_t pts_us, bool is_key) {
+    PeerCtx* ctx = (PeerCtx*)ud;
+    (void)sid;
+    (void)data;
+    (void)pts_us;
+    if (size > 0) {
+        ctx->h264_frames++;
+        if (ctx->h264_frames == 1) {
+            printf("[%s] received first H.264 frame: size=%d key=%d\n", ctx->name, size, is_key ? 1 : 0);
+        }
+    }
+}
+
+static void on_pcm_audio(void* ud, const char* sid, const int16_t* pcm, int bits, int rate, int ch, int frames) {
+    PeerCtx* ctx = (PeerCtx*)ud;
+    (void)sid;
+    (void)pcm;
+    if (frames > 0) {
+        ctx->pcm_frames++;
+        if (ctx->pcm_frames == 1) {
+            printf("[%s] received first PCM audio frame: bits=%d rate=%d ch=%d frames=%d\n",
+                   ctx->name, bits, rate, ch, frames);
+        }
+    }
+}
+
+static void on_dc_msg(void* ud, const char* sid, const uint8_t* data, int size, bool is_binary) {
+    PeerCtx* ctx = (PeerCtx*)ud;
+    (void)sid;
+    (void)is_binary;
+    ctx->dc_messages++;
+    if (size == 12 && memcmp(data, "wportal-ping", 12) == 0) {
+        ctx->ping_received = 1;
+        printf("[%s] received DataChannel ping\n", ctx->name);
+    }
+}
+
+/* Minimal valid Annex-B H.264 SPS + PPS + IDR slice (Baseline 16x16) */
+static const uint8_t kSyntheticH264Idr[] = {
+    /* SPS (NAL type 7) */
+    0x00, 0x00, 0x00, 0x01,
+    0x67, 0x42, 0xC0, 0x1E, 0xD9, 0x00, 0xA0, 0x47, 0xFE, 0xB0, 0x11, 0x00, 0x00, 0x03, 0x00, 0x01,
+    0x00, 0x00, 0x03, 0x00, 0x3C, 0x0F, 0x16, 0x2D, 0x96,
+    /* PPS (NAL type 8) */
+    0x00, 0x00, 0x00, 0x01,
+    0x68, 0xCE, 0x3C, 0x80,
+    /* IDR slice (NAL type 5) */
+    0x00, 0x00, 0x00, 0x01,
+    0x65, 0x88, 0x84, 0x00, 0x33, 0xFF, 0xFE, 0xF6, 0xF0, 0xFE, 0x05, 0x36, 0x56, 0x04, 0x50, 0x96
+};
+
+int main(void) {
+    const char* ver = wp_rtc_bridge_version();
+    if (!ver || strlen(ver) == 0) {
+        fprintf(stderr, "[FAIL] wp_rtc_bridge_version() returned empty string\n");
+        return 1;
+    }
+    printf("[INFO] wp_rtc_bridge_version: %s\n", ver);
+
+    PeerCtx pusher_ctx;
+    PeerCtx receiver_ctx;
+    memset(&pusher_ctx, 0, sizeof(pusher_ctx));
+    memset(&receiver_ctx, 0, sizeof(receiver_ctx));
+    pusher_ctx.name = "pusher";
+    receiver_ctx.name = "receiver";
+
+    WPRtcCallbacks pusher_cbs;
+    WPRtcCallbacks receiver_cbs;
+    memset(&pusher_cbs, 0, sizeof(pusher_cbs));
+    memset(&receiver_cbs, 0, sizeof(receiver_cbs));
+
+    pusher_cbs.user_data = &pusher_ctx;
+    pusher_cbs.on_local_sdp = on_local_sdp;
+    pusher_cbs.on_ice_candidate = on_ice_candidate;
+    pusher_cbs.on_connection_state = on_connection_state;
+    pusher_cbs.on_data_channel_message = on_dc_msg;
+
+    receiver_cbs.user_data = &receiver_ctx;
+    receiver_cbs.on_local_sdp = on_local_sdp;
+    receiver_cbs.on_ice_candidate = on_ice_candidate;
+    receiver_cbs.on_connection_state = on_connection_state;
+    receiver_cbs.on_encoded_h264_frame = on_encoded_h264;
+    receiver_cbs.on_pcm_audio_frame = on_pcm_audio;
+    receiver_cbs.on_data_channel_message = on_dc_msg;
+
+    WPRtcEngineHandle pusher = wp_rtc_engine_create(&pusher_cbs);
+    WPRtcEngineHandle receiver = wp_rtc_engine_create(&receiver_cbs);
+    if (!pusher || !receiver) {
+        fprintf(stderr, "[FAIL] wp_rtc_engine_create failed\n");
+        return 2;
+    }
+    pusher_ctx.peer = receiver;
+    receiver_ctx.peer = pusher;
+
+    if (!wp_rtc_pusher_create_offer(pusher, "loopback")) {
+        fprintf(stderr, "[FAIL] wp_rtc_pusher_create_offer failed\n");
+        return 3;
+    }
+
+    int waited_ms = 0;
+    while (waited_ms < 10000 && (!pusher_ctx.connected || !receiver_ctx.connected)) {
+        sleep_ms(50);
+        waited_ms += 50;
+    }
+    if (!pusher_ctx.connected || !receiver_ctx.connected) {
+        fprintf(stderr, "[FAIL] ICE loopback timed out (pusher=%d, receiver=%d)\n",
+                pusher_ctx.connected, receiver_ctx.connected);
+        return 4;
+    }
+
+    /* Send synthetic H.264 IDR frames, 10ms stereo 48kHz PCM audio, and DataChannel ping */
+    int16_t pcm_10ms[480 * 2];
+    for (int i = 0; i < 480 * 2; ++i) {
+        pcm_10ms[i] = (int16_t)((i % 32) * 200);
+    }
+
+    int dc_sent = 0;
+    for (int i = 0; i < 40; ++i) {
+        wp_rtc_pusher_push_h264_frame(
+            pusher, "loopback",
+            kSyntheticH264Idr, (int)sizeof(kSyntheticH264Idr),
+            640, 360, 0, true, true, (int64_t)(1000 + i * 33));
+        wp_rtc_pusher_push_pcm_audio(
+            pusher, "loopback",
+            (const uint8_t*)pcm_10ms, (int)sizeof(pcm_10ms),
+            48000, 2, 16);
+        if (!dc_sent) {
+            if (wp_rtc_session_send_data(pusher, "loopback",
+                                         (const uint8_t*)"wportal-ping", 12, false)) {
+                dc_sent = 1;
+            }
+        }
+        if (receiver_ctx.h264_frames > 0 && receiver_ctx.pcm_frames > 0 && receiver_ctx.ping_received) {
+            break;
+        }
+        sleep_ms(50);
+    }
+
+    wp_rtc_session_close(pusher, "loopback");
+    wp_rtc_session_close(receiver, "loopback");
+    wp_rtc_engine_destroy(pusher);
+    wp_rtc_engine_destroy(receiver);
+
+    printf("[SUMMARY] h264_frames=%d pcm_frames=%d dc_messages=%d ping=%d\n",
+           receiver_ctx.h264_frames, receiver_ctx.pcm_frames,
+           receiver_ctx.dc_messages, receiver_ctx.ping_received);
+
+    if (receiver_ctx.h264_frames <= 0) {
+        fprintf(stderr, "[FAIL] Receiver did not receive H.264 passthrough frames\n");
+        return 5;
+    }
+    if (receiver_ctx.pcm_frames <= 0) {
+        fprintf(stderr, "[FAIL] Receiver did not receive PCM audio frames\n");
+        return 6;
+    }
+    if (!receiver_ctx.ping_received) {
+        fprintf(stderr, "[FAIL] Receiver did not receive DataChannel ping\n");
+        return 7;
+    }
+
+    printf("[PASS] wp_webrtc_bridge loopback smoke test succeeded!\n");
+    return 0;
+}
