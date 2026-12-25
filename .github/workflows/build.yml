@@ -11,12 +11,12 @@ on:
         required: false
         default: ""
       publish_release:
-        description: "Publish GitHub Release with all 7 target archives"
+        description: "Publish GitHub Release with all 8 target archives"
         type: boolean
         required: false
         default: true
       targets:
-        description: "Comma-separated target subset (leave empty for all 7 targets)"
+        description: "Comma-separated target subset (leave empty or 'all' for all 8 targets)"
         required: false
         default: ""
 
@@ -66,9 +66,10 @@ jobs:
               {"target": "macos-arm64", "os": "macos-15-intel", "smoke": False},
               {"target": "macos-x64", "os": "macos-15-intel", "smoke": True},
               {"target": "android-arm64-v8a", "os": "ubuntu-24.04", "smoke": False},
+              {"target": "ios-xcframework", "os": "macos-15-intel", "smoke": False},
           ]
           raw_filter = "${{ inputs.targets }}".strip()
-          if raw_filter:
+          if raw_filter and raw_filter.lower() != "all":
               wanted = {t.strip() for t in raw_filter.split(",") if t.strip()}
               selected = [item for item in all_targets if item["target"] in wanted]
           else:
@@ -117,6 +118,7 @@ jobs:
           fi
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-version || true
           df -h
 
       - name: Setup MSVC Developer Environment (Windows)
@@ -208,8 +210,8 @@ jobs:
       - name: Upload Built Archive
         uses: actions/upload-artifact@v4
         with:
-          name: wp_webrtc_bridge-${{ matrix.target }}
-          path: dist/wp_webrtc_bridge-${{ matrix.target }}.zip
+          name: webrtc-${{ matrix.target }}
+          path: dist/
           retention-days: 14
 
   release:
@@ -231,7 +233,7 @@ jobs:
         run: |
           cp bridge/wp_webrtc_bridge.h release_assets/wp_webrtc_bridge.h
           cp LICENSE release_assets/LICENSE
-          (cd release_assets && sha256sum wp_webrtc_bridge-*.zip wp_webrtc_bridge.h > SHA256SUMS.txt)
+          (cd release_assets && shopt -s nullglob && sha256sum wp_webrtc_bridge-*.zip WebRTC.xcframework.zip wp_webrtc_bridge.h > SHA256SUMS.txt)
           ls -lh release_assets/
           cat release_assets/SHA256SUMS.txt
 
@@ -244,12 +246,13 @@ jobs:
           VER="${{ needs.prepare.outputs.version }}"
           MILESTONE="${{ needs.prepare.outputs.milestone }}"
           NOTES=$(cat <<EOF
-          ## WPortal WebRTC Bridge \`${TAG}\`
+          ## WPortal WebRTC Prebuilts \`${TAG}\`
 
-          - **Upstream WebRTC Milestone**: \`${MILESTONE}\` (unpatched upstream Chromium/WebRTC)
-          - **Interface**: Pure C ABI (\`wp_webrtc_bridge.h\`) with hidden internal BoringSSL / libvpx / Opus / libc++ symbols
-          - **License**: BSD-3-Clause (\`rtc_use_h264=false\`, \`proprietary_codecs=false\`, \`rtc_include_internal_audio_device=false\`)
-          - **Verification**: Automated binary audit (Windows zero Debug CRT, Linux/macOS zero symbol leaks, Android 16 KB ELF page alignment) + native C loopback smoke test (\`tests/smoke_test.c\`) on Windows x64 MSVC \`/MD\`, Linux x64 GCC, and macOS arm64 Apple Clang.
+          - **Upstream WebRTC Milestone**: \`${MILESTONE}\` (unpatched upstream Chromium/WebRTC across ALL 8 targets, including iOS)
+          - **Desktop / Android Interface**: Pure C ABI (\`wp_webrtc_bridge.h\`) with hidden internal BoringSSL / libvpx / Opus / libc++ symbols
+          - **iOS Interface**: Official Objective-C / Swift \`WebRTC.xcframework.zip\` (arm64 device + arm64 simulator, Apple VideoToolbox H.264 hardware codec, bundled \`PrivacyInfo.xcprivacy\`, ready for SwiftPM \`.binaryTarget\`)
+          - **License**: BSD-3-Clause (\`rtc_use_h264=false\`, \`proprietary_codecs=false\`)
+          - **Verification**: Automated binary audits (Windows zero Debug CRT, Linux/macOS zero symbol leaks, Android 16 KB ELF page alignment, iOS VideoToolbox + Privacy Manifest + Swift API typecheck) + native C loopback smoke test (\`tests/smoke_test.c\`) on Windows x64 MSVC \`/MD\`, Linux x64 GCC, and macOS x64 Apple Clang.
           EOF
           )
           if gh release view "${TAG}" >/dev/null 2>&1; then

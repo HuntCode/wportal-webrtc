@@ -36,7 +36,49 @@ TARGET_SPECS = {
     "macos-arm64": {"target_os": "mac", "target_cpu": "arm64", "shared_name": "libwp_webrtc_bridge.dylib"},
     "macos-x64": {"target_os": "mac", "target_cpu": "x64", "shared_name": "libwp_webrtc_bridge.dylib"},
     "android-arm64-v8a": {"target_os": "android", "target_cpu": "arm64", "shared_name": "libwp_webrtc_bridge.so"},
+    "ios-xcframework": {"target_os": "ios", "target_cpu": "arm64", "shared_name": "WebRTC.xcframework"},
 }
+
+IOS_PRIVACY_MANIFEST_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>NSPrivacyTracking</key>
+\t<false/>
+\t<key>NSPrivacyTrackingDomains</key>
+\t<array/>
+\t<key>NSPrivacyCollectedDataTypes</key>
+\t<array/>
+\t<key>NSPrivacyAccessedAPITypes</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>NSPrivacyAccessedAPIType</key>
+\t\t\t<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+\t\t\t<key>NSPrivacyAccessedAPITypeReasons</key>
+\t\t\t<array>
+\t\t\t\t<string>35F9.1</string>
+\t\t\t</array>
+\t\t</dict>
+\t\t<dict>
+\t\t\t<key>NSPrivacyAccessedAPIType</key>
+\t\t\t<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+\t\t\t<key>NSPrivacyAccessedAPITypeReasons</key>
+\t\t\t<array>
+\t\t\t\t<string>C617.1</string>
+\t\t\t</array>
+\t\t</dict>
+\t\t<dict>
+\t\t\t<key>NSPrivacyAccessedAPIType</key>
+\t\t\t<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+\t\t\t<key>NSPrivacyAccessedAPITypeReasons</key>
+\t\t\t<array>
+\t\t\t\t<string>E174.1</string>
+\t\t\t</array>
+\t\t</dict>
+\t</array>
+</dict>
+</plist>
+"""
 
 REQUIRED_EXPORTS = [
     "wp_rtc_bridge_version",
@@ -144,6 +186,8 @@ def sync_webrtc(checkout_dir: Path, milestone: str, target_os: str, depot_tools:
     ]
     if target_os == "android":
         gclient_lines.append('target_os = ["android"]')
+    elif target_os == "ios":
+        gclient_lines.append('target_os = ["ios"]')
     (checkout_dir / ".gclient").write_text("\n".join(gclient_lines) + "\n", encoding="utf-8")
 
     gclient = resolve_tool("gclient", depot_tools)
@@ -354,6 +398,194 @@ def audit_macos_binary(dylib_path: Path, target: str, env: dict[str, str]) -> No
     print(f"[AUDIT] Mach-O verified ({dylib_path.name}, {expected}): {len(REQUIRED_EXPORTS)} exports, 0 leaks.", flush=True)
 
 
+def compute_ios_slice_gn_args(cpu: str, target_environment: str) -> dict[str, str]:
+    return {
+        "target_os": '"ios"',
+        "target_cpu": f'"{cpu}"',
+        "target_environment": f'"{target_environment}"',
+        "ios_deployment_target": '"15.0"',
+        "ios_enable_code_signing": "false",
+        "is_debug": "false",
+        "is_component_build": "false",
+        "dcheck_always_on": "false",
+        "symbol_level": "0",
+        "enable_dsyms": "false",
+        "enable_stripping": "true",
+        "use_custom_libcxx": "true",
+        "rtc_include_tests": "false",
+        "rtc_build_examples": "false",
+        "rtc_build_tools": "false",
+        "rtc_use_h264": "false",
+        "proprietary_codecs": "false",
+        "rtc_include_ilbc": "false",
+        "rtc_enable_symbol_export": "true",
+        "rtc_enable_objc_symbol_export": "true",
+        "treat_warnings_as_errors": "false",
+    }
+
+
+def ensure_ios_privacy_manifest(framework_dir: Path, env: dict[str, str]) -> None:
+    manifest_path = framework_dir / "PrivacyInfo.xcprivacy"
+    if not manifest_path.is_file():
+        manifest_path.write_text(IOS_PRIVACY_MANIFEST_XML, encoding="utf-8")
+        print(f"[INFO] Bundled fallback PrivacyInfo.xcprivacy into {framework_dir}", flush=True)
+    else:
+        print(f"[INFO] Upstream PrivacyInfo.xcprivacy already present in {framework_dir}", flush=True)
+    run(["plutil", "-lint", str(manifest_path)], env=env)
+
+
+def audit_ios_framework(framework_dir: Path, expected_arch: str, env: dict[str, str]) -> None:
+    bin_path = framework_dir / "WebRTC"
+    if not bin_path.is_file():
+        raise FileNotFoundError(f"Missing WebRTC framework binary: {bin_path}")
+
+    archs = run(["lipo", "-archs", str(bin_path)], env=env, capture=True).stdout.strip().split()
+    if expected_arch not in archs:
+        raise RuntimeError(f"iOS WebRTC.framework arch mismatch: expected {expected_arch}, got {archs}")
+
+    info_plist = framework_dir / "Info.plist"
+    if not info_plist.is_file():
+        raise FileNotFoundError(f"Missing Info.plist in {framework_dir}")
+    run(["plutil", "-lint", str(info_plist)], env=env)
+
+    module_map = framework_dir / "Modules" / "module.modulemap"
+    umbrella = framework_dir / "Headers" / "WebRTC.h"
+    if not module_map.is_file() or not umbrella.is_file():
+        raise FileNotFoundError(f"Incomplete framework headers/modules in {framework_dir}")
+
+    otool_deps = run(["otool", "-L", str(bin_path)], env=env, capture=True).stdout
+    print(otool_deps, flush=True)
+    if "VideoToolbox.framework" not in otool_deps:
+        raise RuntimeError("iOS WebRTC.framework does not link VideoToolbox.framework (hardware H.264 missing)")
+
+    nm_out = run(["nm", "-gU", str(bin_path)], env=env, capture=True).stdout
+    required_objc = [
+        "_OBJC_CLASS_$_RTCPeerConnectionFactory",
+        "_OBJC_CLASS_$_RTCDefaultVideoEncoderFactory",
+        "_OBJC_CLASS_$_RTCVideoEncoderH264",
+        "_OBJC_CLASS_$_RTCCVPixelBuffer",
+        "_OBJC_CLASS_$_RTCVideoFrame",
+        "_RTCInitializeSSL",
+    ]
+    for sym in required_objc:
+        if sym not in nm_out:
+            raise RuntimeError(f"Missing required iOS symbol '{sym}' in {bin_path}")
+
+    lower_nm = nm_out.lower()
+    for forbidden in ("avcodec_open", "x264_encoder", "wels_create_svc_encoder"):
+        if forbidden in lower_nm:
+            raise RuntimeError(f"Forbidden software H.264/FFmpeg symbol '{forbidden}' found in {bin_path}")
+
+    print(
+        f"[AUDIT] iOS WebRTC.framework ({expected_arch}) verified: VideoToolbox H.264 present, "
+        f"all required ObjC/Swift symbols exported, 0 forbidden codec symbols.",
+        flush=True,
+    )
+
+
+def build_and_package_ios_xcframework(
+    src_dir: Path,
+    out_dir: Path,
+    depot_tools: Path,
+    version_str: str,
+    milestone: str,
+    upstream_rev: str,
+    env: dict[str, str],
+) -> Path:
+    gn_bin = resolve_tool("gn", depot_tools)
+    ninja_bin = resolve_tool("ninja", depot_tools)
+
+    slices = [
+        ("ios-arm64-device", "arm64", "device"),
+        ("ios-arm64-simulator", "arm64", "simulator"),
+    ]
+    built_frameworks: list[Path] = []
+    slice_gn_args: dict[str, dict[str, str]] = {}
+
+    for slice_name, cpu, target_env in slices:
+        build_dir = src_dir / "out" / slice_name
+        build_dir.mkdir(parents=True, exist_ok=True)
+        gn_args = compute_ios_slice_gn_args(cpu, target_env)
+        slice_gn_args[slice_name] = gn_args
+        args_gn_content = "\n".join(f"{k} = {v}" for k, v in gn_args.items()) + "\n"
+        (build_dir / "args.gn").write_text(args_gn_content, encoding="utf-8")
+        print(f"[INFO] Generated {build_dir / 'args.gn'}:\n{args_gn_content}", flush=True)
+
+        run([gn_bin, "gen", str(build_dir)], cwd=src_dir, env=env)
+        run([ninja_bin, "-C", str(build_dir), "framework_objc"], cwd=src_dir, env=env)
+
+        fw_dir = build_dir / "WebRTC.framework"
+        ensure_ios_privacy_manifest(fw_dir, env)
+        audit_ios_framework(fw_dir, cpu, env)
+        built_frameworks.append(fw_dir)
+
+    stage_dir = out_dir / "_stage_ios_xcframework"
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    stage_dir.mkdir(parents=True)
+
+    xcfw_path = stage_dir / "WebRTC.xcframework"
+    cmd = ["xcodebuild", "-create-xcframework"]
+    for fw_dir in built_frameworks:
+        cmd.extend(["-framework", str(fw_dir)])
+    cmd.extend(["-output", str(xcfw_path)])
+    run(cmd, cwd=stage_dir, env=env)
+
+    # Run Swift iOS compile-time API smoke test against the device slice
+    swift_smoke = REPO_ROOT / "tests" / "ios_smoke_test.swift"
+    if swift_smoke.is_file():
+        run(
+            [
+                "xcrun",
+                "-sdk",
+                "iphoneos",
+                "swiftc",
+                "-typecheck",
+                "-target",
+                "arm64-apple-ios15.0",
+                "-F",
+                str(xcfw_path / "ios-arm64"),
+                str(swift_smoke),
+            ],
+            cwd=stage_dir,
+            env=env,
+        )
+        print("[AUDIT] iOS Swift API smoke test (WPortalIosRtcPlugin surface) passed.", flush=True)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = out_dir / "WebRTC.xcframework.zip"
+    if zip_path.exists():
+        zip_path.unlink()
+    # Use system `zip -qry --symlinks` so Apple framework symlinks & bundle structure stay intact for SwiftPM.
+    run(["zip", "-qry", "--symlinks", str(zip_path), "WebRTC.xcframework"], cwd=stage_dir, env=env)
+
+    zip_sha256 = sha256_file(zip_path)
+    manifest = {
+        "name": "WebRTC.xcframework",
+        "version": version_str,
+        "target": "ios-xcframework",
+        "webrtc_milestone": milestone,
+        "webrtc_commit": upstream_rev,
+        "built_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "host": f"{platform.system()}-{platform.machine()}",
+        "archive": zip_path.name,
+        "archive_size_bytes": zip_path.stat().st_size,
+        "swiftpm_checksum": zip_sha256,
+        "slices": [s[0] for s in slices],
+        "gn_args": slice_gn_args,
+    }
+    manifest_path = out_dir / "WebRTC.xcframework.manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    shutil.rmtree(stage_dir)
+    print(
+        f"[SUCCESS] Packaged {zip_path.name} ({zip_path.stat().st_size / (1024*1024):.2f} MB), "
+        f"SwiftPM SHA-256={zip_sha256}",
+        flush=True,
+    )
+    return zip_path
+
+
 def run_smoke_test(target: str, stage_dir: Path, env: dict[str, str]) -> None:
     smoke_src = REPO_ROOT / "tests" / "smoke_test.c"
     work_dir = stage_dir / "_smoke"
@@ -549,6 +781,18 @@ def main() -> int:
     else:
         upstream_rev = sync_webrtc(checkout_dir, args.milestone, spec["target_os"], depot_tools, env)
         src_dir = checkout_dir / "src"
+
+    if args.target == "ios-xcframework":
+        build_and_package_ios_xcframework(
+            src_dir=src_dir,
+            out_dir=out_dir,
+            depot_tools=depot_tools,
+            version_str=args.version,
+            milestone=args.milestone,
+            upstream_rev=upstream_rev,
+            env=env,
+        )
+        return 0
 
     inject_bridge(src_dir)
 

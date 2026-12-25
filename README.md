@@ -10,6 +10,7 @@ Self-maintained, reproducible cross-platform **pure C-ABI WebRTC shared library*
   - **Linux (`x64`, `arm64`)**: `libwp_webrtc_bridge.so` (linker version script hides all BoringSSL/libvpx/opus/libc++ symbols; `rtc_use_x11=false`, `rtc_use_pipewire=false` for universal headless/Wayland/X11 portability).
   - **macOS (`arm64`, `x64`)**: `libwp_webrtc_bridge.dylib` (`@rpath/libwp_webrtc_bridge.dylib`, `mac_deployment_target=12.0`, `-exported_symbols_list` hides all non-`wp_rtc_*` symbols).
   - **Android (`arm64-v8a`)**: `libwp_webrtc_bridge.so` (16 KB ELF page alignment `-Wl,-z,max-page-size=16384`, zero Java JNI bloat, zero `libc++_shared.so` ABI conflict).
+  - **iOS (`arm64` device + `arm64` simulator)**: `WebRTC.xcframework.zip` (`//sdk:framework_objc`, Apple VideoToolbox H.264 hardware codec, bundled `PrivacyInfo.xcprivacy`, SwiftPM `.binaryTarget` ready, same upstream milestone).
 
 ## Supported Targets
 
@@ -22,6 +23,7 @@ Self-maintained, reproducible cross-platform **pure C-ABI WebRTC shared library*
 | macOS arm64 | `wp_webrtc_bridge-macos-arm64.zip` | `include/wp_webrtc_bridge.h`, `lib/libwp_webrtc_bridge.dylib`, `manifest.json` |
 | macOS x64 | `wp_webrtc_bridge-macos-x64.zip` | `include/wp_webrtc_bridge.h`, `lib/libwp_webrtc_bridge.dylib`, `manifest.json` |
 | Android arm64-v8a | `wp_webrtc_bridge-android-arm64-v8a.zip` | `include/wp_webrtc_bridge.h`, `lib/libwp_webrtc_bridge.so`, `manifest.json` |
+| iOS (`arm64` + simulator) | `WebRTC.xcframework.zip` | `WebRTC.xcframework/` (device `ios-arm64` + simulator `ios-arm64-simulator` + `PrivacyInfo.xcprivacy`), `WebRTC.xcframework.manifest.json` |
 
 ## Upstream Baseline
 
@@ -33,4 +35,4 @@ Self-maintained, reproducible cross-platform **pure C-ABI WebRTC shared library*
 ## Triggering a Release Build
 
 1. Push a tag matching `v*` (e.g., `v1.0.0-m132`) or trigger **Build & Release WebRTC Bridge** via `workflow_dispatch`.
-2. CI builds all 7 targets in parallel, audits binary imports/exports/alignment, runs the pure-C loopback smoke test (`tests/smoke_test.c`) on native host runners, and publishes all archives plus `SHA256SUMS.txt` to GitHub Releases.
+2. CI builds all 8 targets in parallel, audits binary imports/exports/alignment (and iOS VideoToolbox + Privacy Manifest + Swift API typecheck), runs the pure-C loopback smoke test (`tests/smoke_test.c`) on native host runners, and publishes all archives plus `SHA256SUMS.txt` to GitHub Releases.
